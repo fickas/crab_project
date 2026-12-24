@@ -92,6 +92,7 @@ def inventory(sources, patterns=("*.tif", "*.tiff"), recursive=False, band_order
             files.append(src)
         else:
             raise FileNotFoundError(f"not found: {src}")
+    files = [os.path.abspath(f) for f in files]      # the manifest must not depend on the working directory
     out = []
     for path in sorted(set(files)):
         with rasterio.open(path) as src:

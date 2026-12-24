@@ -13,12 +13,12 @@ has been merged and deleted.
 | `00_frame_qa` | Scans the raw camera frames for displaced blocks and repairs them, before photogrammetry | planned (the code exists as `frame_repair.py`, not yet in this repository) |
 | `01_intake` | Works out what was delivered, checks it, and writes the flight's manifest | written |
 | `02_align_pansharpen` | Aligns the multispectral bands to the pan and pansharpens them, block by block | written |
-| `03_labeling_package` | Packages the sharpened rasters and a label layer for the experts to label in QGIS | planned |
-| `04_ground_truth` | Brings the experts' labels back and builds the ground truth | planned |
-| `05_features_patches` | Builds model inputs (Pan, NDVI, NDRE) and training patches | planned |
-| `06_train_model1` | Trains the 100 ft model, or an ensemble | planned |
-| `07_evaluate` | Measures how well the model predicts at 100 ft | planned |
-| `08_predict_flight` | Labels the entire flight area with the model | planned |
+| `03_labeling_package` | Builds one QGIS folder per labeler: their imagery, their label file with the class dropdown, a project and a guide | written |
+| `04_ground_truth` | Works out the format of each label file that comes back (GeoPackage, shapefile or other), converts them to one form, merges them and builds the ground truth | planned |
+| `05_features_patches` | Builds model inputs (Pan, NDVI, NDRE) and training patches, and fixes the train, validation and test blocks | planned |
+| `06_experiments` | The tuning lab, run many times: one config in, one saved run out, scored on the validation blocks, with all runs compared side by side | planned |
+| `07_freeze_evaluate` | Run once per candidate: names the winning run or ensemble and scores it on the test blocks | planned |
+| `08_predict_flight` | Labels the entire flight area with the frozen model | planned |
 | `09_resolution_test` | Prepares the step to the 400 ft level | planned |
 
 ## The manifest
@@ -33,6 +33,17 @@ notebook reads it. The entries later notebooks rely on are these.
   (Blue, Green, Red, Red edge, NIR) and `labeling_rgb`, all on one pixel grid. A delivery that arrived
   sharpened is a single block written by `01_intake`. A delivery sharpened here has one block per
   survey block, written by `02_align_pansharpen`.
+
+- `labeling` records the packages built by `03_labeling_package`: each labeler's folder, label file and
+  regions, the class codes, and the folder where returned label files are collected.
+
+## Labeling packages
+
+`03_labeling_package` reads who labels where from a regions file (polygons with a `labeler` field; any
+common vector format). Each labeler copies their folder to their own computer, opens the `.qgs` project in
+QGIS 3.28 or newer, and sends back only `labels_<name>.gpkg`. Polygons may overlap: where they do, the class
+with the higher code wins, as in `marsh_utils.PRIORITY`. The class list and colors are read from
+`marsh_utils.py`, which stays the single definition.
 
 ## Older notebooks
 
