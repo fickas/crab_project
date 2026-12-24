@@ -292,8 +292,17 @@ def _summarize(pts, grid_m, min_quality):
         med = np.median(d, axis=0)
         out.update(median_dx_cm=float(med[0] * 100), median_dy_cm=float(med[1] * 100),
                    median_cm=float(np.hypot(*med) * 100), p90_cm=float(np.percentile(mag, 90) * 100),
+                   p10_cm=float(np.percentile(mag, 10) * 100), p75_cm=float(np.percentile(mag, 75) * 100),
                    max_cm=float(mag.max() * 100),
                    scatter_cm=float(np.median(np.hypot(d[:, 0] - med[0], d[:, 1] - med[1])) * 100))
+        if len(good) >= 4:
+            # how well each window agrees with the window nearest to it: small when the offset changes
+            # smoothly across the flight, as large as the scatter when the measurements are just noisy
+            xy = np.array([[p["x"], p["y"]] for p in good])
+            dist = np.hypot(xy[:, None, 0] - xy[None, :, 0], xy[:, None, 1] - xy[None, :, 1])
+            np.fill_diagonal(dist, np.inf)
+            nn = dist.argmin(1)
+            out["neighbour_cm"] = float(np.median(np.hypot(*(d - d[nn]).T)) * 100)
     return out
 
 
@@ -555,6 +564,11 @@ def _verdict(label, r, tol_cm, indirect=False):
     text = (f"median offset {r['median_cm']:.1f} cm (east {r['median_dx_cm']:+.1f}, north {r['median_dy_cm']:+.1f}), "
             f"scatter {r['scatter_cm']:.1f} cm, over {r['n_used']} windows; tolerance {tol_cm} cm")
     if r["scatter_cm"] > tol_cm:
+        if r.get("neighbour_cm", np.inf) <= tol_cm and r["p75_cm"] > tol_cm:
+            return _check(f"alignment: {label}", "fail",
+                          f"the offset changes across the flight, from {r['p10_cm']:.1f} to {r['p90_cm']:.1f} cm "
+                          f"(10th to 90th percentile of {r['n_used']} windows; windows next to each other agree to "
+                          f"{r['neighbour_cm']:.1f} cm); tolerance {tol_cm} cm" + (" (indirect measurement)" if indirect else ""), **r)
         return _check(f"alignment: {label}", "warn", "inconclusive: the windows disagree with each other. " + text, **r)
     ok = r["median_cm"] <= tol_cm
     return _check(f"alignment: {label}", "pass" if ok else "fail", text + (" (indirect measurement)" if indirect else ""), **r)
@@ -696,9 +710,13 @@ def decide(case, checks, accept_alignment=False):
     fails = [c for c in checks if c["status"] == "fail"]
     align_fail = [c for c in fails if c["name"].startswith("alignment")]
     if case["case"] in ("unsharpened", "upsampled"):
+        al = [c for c in checks if c["name"].startswith("alignment")]
+        note = ("The measured misalignment will be corrected there." if align_fail
+                else "Alignment measured here is within tolerance; it is measured again there, block by block."
+                if al and all(c["status"] == "pass" for c in al)
+                else "Alignment could not be measured conclusively here; it is measured there, block by block.")
         return dict(status="needs_sharpening", why=[f"delivery is {case['case']}"] + [c["name"] + ": " + c["detail"] for c in align_fail],
-                    next="Run 02_align_pansharpen on the unsharpened bands and the pan. "
-                         + ("The measured misalignment will be corrected there." if align_fail else "Alignment is already within tolerance."))
+                    next="Run 02_align_pansharpen on the unsharpened bands and the pan. " + note)
     if align_fail:
         return dict(status="misaligned", why=[c["name"] + ": " + c["detail"] for c in align_fail],
                     next="The sharpened bands are out of register with the pan, which cannot be repaired after sharpening. "

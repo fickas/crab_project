@@ -2,7 +2,7 @@
 
 This document describes how the pansharpened 5-band imagery (Blue, Green, Red, Red edge, NIR at 0.93 cm) is produced from the RedEdge-P panchromatic (pan) and multispectral (MS) orthomosaics, and what the resulting data does and does not contain.
 
-The code is in `pansharpen_utils.py` (`build_pansharpen_vrt`, `materialize_pansharpened`) and is run step by step in `pansharpen_pipeline.ipynb`. Co-registration, which must happen first, is in `coreg_diagnostics.py` and `coreg_fit.py`.
+The code is in `pansharpen_utils.py` (`build_pansharpen_vrt`, `materialize_pansharpened`) and is run step by step in `notebooks/02_align_pansharpen.ipynb` (earlier: `saltmarsh_pansharpen_pipeline_v2.ipynb`). Co-registration, which must happen first, is in `coreg_diagnostics.py` and `coreg_fit.py`.
 
 ## Overview
 
