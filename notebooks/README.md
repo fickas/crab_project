@@ -62,6 +62,20 @@ has no effect. Negatives go on ground no bank polygon covers.
 
 Tests: `python tests/test_ground_truth.py`.
 
+## The July 24, 2026 flight (`wel_2026_07_24_100ft`)
+
+The flight covers two blocks, 38.4 and 17.7 acres (56.1 in all). Files in `labeling/`:
+
+- `wel_2026_07_24_100ft_outline.geojson` is the outline of the two blocks, traced from the pan ortho.
+- `wel_2026_07_24_100ft_regions.gpkg` says who labels where: four labelers, each with one diagonal strip of
+  block 1 and one horizontal band of block 2, sharing 10 m with each neighbor. The sand and mud flats at the
+  top of block 2 are left out. `03_labeling_package` reads this file.
+- `make_regions_wel_2026_07_24.py` is the script that made the regions from the outline.
+
+On Drive, under `salt_marsh/crab_project/`, the flight's working folder is `pan_files/`. It holds the tiled
+copies of the two delivered orthos (`pan_tiled_clip_6491.tif`, `ms_tiled_clip_6491.tif`), the saved
+co-registration, and the sharpened blocks made in October. The manifest is written there too.
+
 ## Older notebooks
 
 `saltmarsh_pansharpen_pipeline_v2.ipynb` and `salt_marsh_crab_unet_wellfleet_model1_training_v2.ipynb`
