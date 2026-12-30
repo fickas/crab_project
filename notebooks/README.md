@@ -14,7 +14,7 @@ has been merged and deleted.
 | `01_intake` | Works out what was delivered, checks it, and writes the flight's manifest | written |
 | `02_align_pansharpen` | Aligns the multispectral bands to the pan and pansharpens them, block by block | written |
 | `03_labeling_package` | Builds one QGIS folder per labeler: their imagery, their label file with the class dropdown, a project and a guide | written |
-| `04_ground_truth` | Works out the format of each label file that comes back (GeoPackage, shapefile or other), converts them to one form, merges them and builds the ground truth | planned |
+| `04_ground_truth` | Works out the format of each label file that comes back (GeoPackage, shapefile or other), converts them to one form, compares people where two labeled the same ground, and builds the ground truth | written |
 | `05_features_patches` | Builds model inputs (Pan, NDVI, NDRE) and training patches, and fixes the train, validation and test blocks | planned |
 | `06_experiments` | The tuning lab, run many times: one config in, one saved run out, scored on the validation blocks, with all runs compared side by side | planned |
 | `07_freeze_evaluate` | Run once per candidate: names the winning run or ensemble and scores it on the test blocks | planned |
@@ -44,6 +44,23 @@ common vector format). Each labeler copies their folder to their own computer, o
 QGIS 3.28 or newer, and sends back only `labels_<name>.gpkg`. Polygons may overlap: where they do, the class
 with the higher code wins, as in `marsh_utils.PRIORITY`. The class list and colors are read from
 `marsh_utils.py`, which stays the single definition.
+
+## Ground truth
+
+`04_ground_truth` reads whatever is in the returned folder and writes two files. `gt_labeled.gpkg` (layer
+`ground_truth`; `class_id` 0 to 5, `class_name`, `source`) is the one file training reads. `review.gpkg`
+(layer `disputed`) lists the places two people classed differently. Those places are left out of the ground
+truth until someone fills in the `decision` column and the notebook is run again. Ground nobody labeled has
+no polygon, and training ignores it. A file whose class numbers could be read two ways (1 to 6, or 0 to 5)
+stops the run until `OVERRIDES` says which.
+
+The manifest entry `ground_truth` records the path, the layer, the area per class, how many disputes are
+open, and whose files have not come back.
+
+Because the higher class wins where polygons overlap, an `other` polygon drawn on top of a bank polygon
+has no effect. Negatives go on ground no bank polygon covers.
+
+Tests: `python tests/test_ground_truth.py`.
 
 ## Older notebooks
 
