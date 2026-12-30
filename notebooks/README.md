@@ -8,6 +8,10 @@ The notebooks are written for Colab. The `# SETUP` cell mounts Drive and clones 
 `/content/marsh-crab`. It uses the `notebook-cleanup` branch while that branch exists and `main` once it
 has been merged and deleted.
 
+Notebooks that use GDAL call `colab_setup.ensure_gdal()` in that cell, because Colab no longer ships the
+GDAL Python package. It installs the package once per runtime: about half a minute from a prebuilt wheel,
+or a few minutes if it has to be built.
+
 | Notebook | What it does | Status |
 |---|---|---|
 | `00_frame_qa` | Scans the raw camera frames for displaced blocks and repairs them, before photogrammetry | planned (the code exists as `frame_repair.py`, not yet in this repository) |
