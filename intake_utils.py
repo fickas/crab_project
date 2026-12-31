@@ -565,7 +565,9 @@ def _verdict(label, r, tol_cm, indirect=False):
     text = (f"median offset {r['median_cm']:.1f} cm (east {r['median_dx_cm']:+.1f}, north {r['median_dy_cm']:+.1f}), "
             f"scatter {r['scatter_cm']:.1f} cm, over {r['n_used']} windows; tolerance {tol_cm} cm")
     if r["scatter_cm"] > tol_cm:
-        if r.get("neighbour_cm", np.inf) <= tol_cm and r["p75_cm"] > tol_cm:
+        # A real offset that varies across the flight: windows next to each other agree far better than the
+        # windows as a whole. Noisy measurements do not: neighbours then differ by as much as the scatter.
+        if r["p75_cm"] > tol_cm and r.get("neighbour_cm", np.inf) <= max(tol_cm, 0.5 * r["scatter_cm"]):
             return _check(f"alignment: {label}", "fail",
                           f"the offset changes across the flight, from {r['p10_cm']:.1f} to {r['p90_cm']:.1f} cm "
                           f"(10th to 90th percentile of {r['n_used']} windows; windows next to each other agree to "
