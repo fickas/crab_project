@@ -66,6 +66,28 @@ has no effect. Negatives go on ground no bank polygon covers.
 
 Tests: `python tests/test_ground_truth.py`.
 
+## The synthetic track (`S1_synthetic_labels`)
+
+`S1_synthetic_labels` is not part of the sequence for a real flight. It stands in for the labelers so the
+notebooks after `03` can be tested before anyone has labeled anything. It writes one label file per labeler
+(a GeoPackage, a zipped shapefile, a GeoJSON file and a KML file), with classes assigned by simple rules on
+the imagery. None of it is ground truth, and every polygon's note says `synthetic`.
+
+Synthetic files never go where real ones go. The notebook writes a second manifest, named after the flight
+plus `_synthetic`, that points at the same imagery but at its own folders:
+
+| | Real labels | Synthetic labels |
+|---|---|---|
+| Manifest | `<flight>_manifest.json` | `<flight>_synthetic_manifest.json` |
+| Returned label files | `labels/packages/returned/` | `labels/synthetic/returned/` |
+| Ground truth and review file | `labels/` | `labels/synthetic/` |
+
+To run `04` onward on the synthetic track, set `MANIFEST` in each notebook to the synthetic manifest.
+Nothing else changes: each notebook takes its folders from the manifest it is given.
+
+Tests: `python tests/test_synthetic_labels.py` builds a small made-up flight and runs `S1` and the `04`
+steps on it.
+
 ## The July 24, 2026 flight (`wel_2026_07_24_100ft`)
 
 The flight covers two blocks, 38.4 and 17.7 acres (56.1 in all). Files in `labeling/`:
