@@ -33,7 +33,9 @@ from shapely.ops import unary_union
 FORMATS = (".gpkg", ".shp", ".geojson", ".json", ".kml", ".kmz", ".fgb", ".gml", ".zip")
 CLASS_FIELDS = ("class", "class_name", "class_id", "classid", "classname", "label", "type", "category", "name",
                 "gridcode", "value", "dn", "description")
-OUTLINE_LAYERS = ("my_regions", "shared_with_neighbors", "not_labeled", "calibration_area", "layer_styles")
+OUTLINE_LAYERS = ("my_regions", "shared_with_neighbors", "not_labeled", "calibration_area", "layer_styles",
+                  "covered", "flight_area")
+COVERED = "covered"         # layer of outlines: everything nobody labeled inside one counts as 'other' 
 SKIP = "leave_out"          # a reviewer's decision that a disputed place stays unlabeled
 
 
@@ -169,11 +171,17 @@ def inspect_file(rec, classes, work_dir, override=None, aliases=None):
     for anything the file does not make clear.
     """
     o = override or {}
-    out = dict(rec, format="", layer="", crs="", class_field="", classes_as="", polygons=0, problem="", _o=o)
+    out = dict(rec, format="", layer="", crs="", class_field="", classes_as="", polygons=0, covered=0, problem="", _o=o)
     try:
         path = _local_copy(rec["path"], work_dir)
         out["_local"] = path
         layers = [str(l[0]) for l in pyogrio.list_layers(path)]
+        for l in layers:
+            if l.lower() == COVERED:
+                c = gpd.read_file(path, layer=l)
+                c = c[c.geometry.notna() & c.geometry.geom_type.isin(["Polygon", "MultiPolygon"])]
+                if len(c) and c.crs is not None:
+                    out.update(_covered=c, covered=len(c))
         cand = [o["layer"]] if o.get("layer") else [l for l in layers if l.lower() not in OUTLINE_LAYERS]
         found = []
         for l in cand:
@@ -196,6 +204,16 @@ def inspect_file(rec, classes, work_dir, override=None, aliases=None):
             found.append((l, g, best, list(lower.values())))
         out["format"] = pyogrio.read_info(path, layer=layers[0])["driver"] if layers else "?"
         if not found:
+            if out.get("_covered") is not None:                # outlines only: a good file from whoever adds negatives
+                c = out["_covered"]
+                if out["labeler"] is None or o.get("labeler"):
+                    col = next((x for x in c.columns if str(x).lower() == "labeler"), None)
+                    one = [] if col is None else [v for v in c[col].unique() if not _is_null(v)]
+                    out["labeler"] = o.get("labeler") or (str(one[0]) if len(one) == 1 else None)
+                out.update(layer=COVERED, crs=c.crs.to_string() if c.crs.to_epsg() else c.crs.name, classes_as="outlines only")
+                if out["labeler"] is None:
+                    out["problem"] = "cannot tell who drew it; give it with 'labeler'"
+                return out
             out["problem"] = "no polygons in it"
             return out
         pref = [x for x in found if x[0].lower() in ("labels", "ground_truth")] or \
@@ -242,7 +260,7 @@ def inspect_file(rec, classes, work_dir, override=None, aliases=None):
 
 def files_table(plans, labelers=()):
     """What was found, one line per file, plus a line for everyone whose file is missing."""
-    cols = ["labeler", "file", "format", "layer", "crs", "class_field", "classes_as", "polygons", "problem"]
+    cols = ["labeler", "file", "format", "layer", "crs", "class_field", "classes_as", "polygons", "covered", "problem"]
     rows = [{c: p.get(c) for c in cols} for p in plans]
     have = {p["labeler"] for p in plans}
     rows += [dict.fromkeys(cols, "") | dict(labeler=n, problem="nothing returned yet") for n in labelers if n not in have]
@@ -252,13 +270,18 @@ def files_table(plans, labelers=()):
 # ----------------------------------------------------------------------------------------------------------
 # one form
 # ----------------------------------------------------------------------------------------------------------
-def read_labels(plans, classes, crs, footprint=None, regions=None, slack_m=1.0):
+def read_labels(plans, classes, crs, footprint=None, regions=None, slack_m=1.0, aliases=None):
     """Every file's polygons in one GeoDataFrame, and a table of what had to be fixed or left out.
 
     crs       : the imagery's coordinate system
     footprint : the ground the imagery covers; polygons wholly outside it are left out
     regions   : GeoDataFrame with a labeler field; polygons mostly outside their labeler's region are counted, and kept
+    aliases   : {a person's own wording: class name}. A polygon with no class but a subtype is placed by it;
+                without an entry it is left out and its wording is listed, so nothing an expert named is lost
+                silently. The subtype itself always travels with the polygon.
     """
+    own_words = {_norm(k): v for k, v in (aliases or {}).items()}
+    unplaced = {}
     ids = {n: i for i, n in enumerate(sorted(classes, key=classes.get))}
     stop = [f"{p['file']}: {p['problem']}" for p in plans if p["problem"]]
     if stop:
@@ -266,9 +289,11 @@ def read_labels(plans, classes, crs, footprint=None, regions=None, slack_m=1.0):
     rows, report = [], []
     regs = None if regions is None else regions.to_crs(crs)
     for p in plans:
+        if p.get("_gdf") is None:                               # a file of covered outlines only
+            continue
         g = p["_gdf"].to_crs(crs)
-        n = dict(labeler=p["labeler"], polygons=len(g), kept=0, repaired=0, no_class=0, no_shape=0, off_imagery=0,
-                 duplicates=0, outside_region=0)
+        n = dict(labeler=p["labeler"], polygons=len(g), kept=0, repaired=0, no_class=0, own_class=0, no_shape=0,
+                 off_imagery=0, duplicates=0, outside_region=0)
         mine = None if regs is None or not (regs.labeler == p["labeler"]).any() else \
             unary_union(list(regs[regs.labeler == p["labeler"]].geometry)).buffer(slack_m)
         low = {str(c).lower(): c for c in g.columns}
@@ -281,10 +306,19 @@ def read_labels(plans, classes, crs, footprint=None, regions=None, slack_m=1.0):
                 n["no_shape"] += 1
                 continue
             if name is None:
-                n["no_class"] += 1
-                c = fixed.representative_point()
-                print(f"  {p['labeler']}: a polygon near ({c.x:.1f}, {c.y:.1f}) has no class; left out")
-                continue
+                word = None if "subtype" not in low or _is_null(g[low["subtype"]].iloc[i]) else str(g[low["subtype"]].iloc[i]).strip()
+                if word and _norm(word) in own_words:
+                    name = own_words[_norm(word)]
+                    n["own_class"] += 1
+                elif word:
+                    n["no_class"] += 1
+                    unplaced[word] = unplaced.get(word, 0) + 1
+                    continue
+                else:
+                    n["no_class"] += 1
+                    c = fixed.representative_point()
+                    print(f"  {p['labeler']}: a polygon near ({c.x:.1f}, {c.y:.1f}) has no class; left out")
+                    continue
             if footprint is not None and not fixed.intersects(footprint):
                 n["off_imagery"] += 1
                 continue
@@ -300,10 +334,37 @@ def read_labels(plans, classes, crs, footprint=None, regions=None, slack_m=1.0):
             rows.append(dict(class_id=ids[name], class_name=name, labeler=p["labeler"], file=p["file"], **extra, geometry=fixed))
             n["kept"] += 1
         report.append(n)
+    if unplaced:
+        print("Polygons left out because their class is the person's own wording and no class is given for it:")
+        for word, k in sorted(unplaced.items(), key=lambda kv: -kv[1]):
+            print(f"    {k:4d}  {word!r}")
+        print("  To keep them, say which class each wording belongs to in CLASS_ALIASES, for example "
+              f"{{{next(iter(unplaced))!r}: 'crab_edge'}}. The wording stays with the polygon as its subtype.")
     if not rows:
         raise ValueError("no usable polygons in any file")
     out = gpd.GeoDataFrame(rows, geometry="geometry", crs=crs)
     return out, pd.DataFrame(report)
+
+
+def read_covered(plans, crs, footprint=None):
+    """Outlines people drew in a "covered" layer: GeoDataFrame with labeler, file, geometry (may be empty).
+
+    A covered outline means: I looked over all of this, and whatever nobody labeled inside it is 'other'.
+    """
+    rows = []
+    for p in plans:
+        c = p.get("_covered")
+        if c is None or p.get("problem"):
+            continue
+        for geom in c.to_crs(crs).geometry:
+            fixed = _polygons(geom)
+            if fixed is None:
+                continue
+            if footprint is not None:
+                fixed = _clean(fixed.intersection(footprint))
+            if fixed is not None and not fixed.is_empty and fixed.area > 0.01:
+                rows.append(dict(labeler=p["labeler"], file=p["file"], geometry=fixed))
+    return gpd.GeoDataFrame(rows, columns=["labeler", "file", "geometry"], geometry="geometry", crs=crs)
 
 
 # ----------------------------------------------------------------------------------------------------------
@@ -382,11 +443,14 @@ def read_decisions(path, classes, crs):
 # ----------------------------------------------------------------------------------------------------------
 # ground truth
 # ----------------------------------------------------------------------------------------------------------
-def build(labels, disputes, decisions, classes, flight):
+def build(labels, disputes, decisions, classes, flight, covered=None, min_covered_m2=0.25):
     """The ground truth, and the disputed places still open.
 
     Decided places take the reviewer's class. Open ones are cut out, so training ignores them. A decision
     holds for its ground in later runs, even when a corrected file moves the dispute a little.
+
+    covered: outlines from read_covered(). Ground inside one that nobody labeled becomes 'other' (method
+    "covered"). It gives way to every label, whoever drew it, so it never raises a dispute.
     """
     ids = {n: i for i, n in enumerate(sorted(classes, key=classes.get))}
     decided = unary_union(list(decisions.geometry)) if len(decisions) else shapely.Polygon()
@@ -411,6 +475,17 @@ def build(labels, disputes, decisions, classes, flight):
                 continue
         rows.append(dict(base, class_id=r.class_id, class_name=r.class_name, labeler=r.labeler, method="hand",
                          clipped=clipped, subtype=r.subtype, note=r.note, geometry=g))
+    if covered is not None and len(covered):
+        other = next(n for n in classes if classes[n] == min(classes.values()))
+        taken = unary_union(list(labels.geometry) + [cut])
+        for r in covered.itertuples():
+            rest = _clean(r.geometry.difference(taken))
+            for part in shapely.get_parts(rest) if not rest.is_empty else []:
+                if part.area >= min_covered_m2:
+                    rows.append(dict(base, class_id=ids[other], class_name=other, labeler=r.labeler, method="covered",
+                                     clipped=False, subtype=None, note="unlabeled ground inside a covered outline",
+                                     geometry=part))
+            taken = unary_union([taken, r.geometry])              # two people's outlines over one place count once
     for r in decisions.itertuples():
         if r.class_name != SKIP and not r.geometry.is_empty:
             who = None if _is_null(r.decided_by) else str(r.decided_by)

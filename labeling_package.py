@@ -36,6 +36,9 @@ gdal.UseExceptions()
 VIEW_TITLES = {"rgb": "true color", "cir": "color infrared", "pan": "pan"}
 QGIS_VERSION = "3.34.0-Prizren"                 # format the project is written in; newer QGIS opens it as is
 REGION_COLOR, OVERLAP_COLOR, EXCLUDED_COLOR, CALIBRATION_COLOR = "255,235,0", "0,200,255", "255,60,60", "255,255,255"
+COVERED_COLOR = "120,255,120"
+ANYONE = "YOURNAME"                             # stands for the labeler in the file anyone can use
+ANYONE_EXPR = "coalesce(@user_full_name, @user_account_name)"      # QGIS fills in the computer user's name
 
 
 def slug(name):
@@ -317,12 +320,27 @@ def _labels_style(classes, palette, labeler, fields):
                    fid='<editWidget type="Hidden"><config><Option/></config></editWidget>')
     plain = '<editWidget type="TextEdit"><config><Option/></config></editWidget>'
     fc = "".join(f'<field name="{f}">{widgets.get(f, plain)}</field>' for f in fields)
-    expr = dict(labeler="'" + str(labeler).replace("'", "''") + "'", drawn="now()")
+    who = ANYONE_EXPR if labeler is None else "'" + str(labeler).replace("'", "''") + "'"
+    expr = dict(labeler=who, drawn="now()")
     defaults = "".join(f'<default field="{f}" expression="{_x(expr.get(f, ""))}" applyOnUpdate="0"/>' for f in fields)
-    cons = "".join(f'<constraint field="{f}" constraints="{1 if f == "Class" else 0}" notnull_strength="{1 if f == "Class" else 0}" '
+    # strength 2 = soft: QGIS warns when Class is empty but lets it through, for a class of the person's own
+    cons = "".join(f'<constraint field="{f}" constraints="{1 if f == "Class" else 0}" notnull_strength="{2 if f == "Class" else 0}" '
                    'unique_strength="0" exp_strength="0"/>' for f in fields)
     return (renderer + f"<fieldConfiguration>{fc}</fieldConfiguration><defaults>{defaults}</defaults>"
             f"<constraints>{cons}</constraints><layerGeometryType>2</layerGeometryType>")
+
+
+def _covered_style(labeler, fields):
+    """The covered layer: a dashed outline, and a form that fills in who and when by itself."""
+    who = ANYONE_EXPR if labeler is None else "'" + str(labeler).replace("'", "''") + "'"
+    expr = dict(labeler=who, drawn="now()")
+    hidden = '<editWidget type="Hidden"><config><Option/></config></editWidget>'
+    plain = '<editWidget type="TextEdit"><config><Option/></config></editWidget>'
+    fc = "".join(f'<field name="{f}">{plain if f == "note" else hidden}</field>' for f in fields)
+    defaults = "".join(f'<default field="{f}" expression="{_x(expr.get(f, ""))}" applyOnUpdate="0"/>' for f in fields)
+    return (_outline_style(COVERED_COLOR, width=1.0, line_style="dash", fill=COVERED_COLOR + ",28", fill_style="solid")
+            .replace("<layerGeometryType>2</layerGeometryType>", "")
+            + f"<fieldConfiguration>{fc}</fieldConfiguration><defaults>{defaults}</defaults><layerGeometryType>2</layerGeometryType>")
 
 
 def _outline_style(rgb, width=0.8, line_style="solid", fill="0,0,0,0", fill_style="no"):
@@ -408,12 +426,14 @@ def write_project(path, title, crs, layers, extent):
 # ----------------------------------------------------------------------------------------------------------
 # label file
 # ----------------------------------------------------------------------------------------------------------
-LABEL_FIELDS = [("Class", ogr.OFTInteger, 0), ("subtype", ogr.OFTString, 40), ("note", ogr.OFTString, 200),
+LABEL_FIELDS = [("Class", ogr.OFTInteger, 0), ("subtype", ogr.OFTString, 80), ("note", ogr.OFTString, 200),
                 ("labeler", ogr.OFTString, 60), ("drawn", ogr.OFTDateTime, 0)]
+COVERED_FIELDS = [("note", ogr.OFTString, 200), ("labeler", ogr.OFTString, 60), ("drawn", ogr.OFTDateTime, 0)]
 
 
 def make_label_gpkg(path, labeler, crs, pieces, overlaps, excluded, calibration, classes, palette):
-    """The labeler's GeoPackage: an empty "labels" layer, their outlines, and a default QGIS style per layer.
+    """The labeler's GeoPackage: empty "labels" and "covered" layers, their outlines, and a default QGIS style
+    per layer. labeler=None makes a file anyone can use: QGIS writes the computer user's name on each polygon.
 
     Returns {layer name: style XML} so the project can carry the same styling.
     """
@@ -442,8 +462,15 @@ def make_label_gpkg(path, labeler, crs, pieces, overlaps, excluded, calibration,
         if width:
             fd.SetWidth(width)
         lyr.CreateField(fd)
+    cov = ds.CreateLayer("covered", srs, ogr.wkbMultiPolygon)
+    for fname, ftype, width in COVERED_FIELDS:
+        fd = ogr.FieldDefn(fname, ftype)
+        if width:
+            fd.SetWidth(width)
+        cov.CreateField(fd)
     ds = None
     styles["labels"] = _labels_style(classes, palette, labeler, ["fid"] + [f[0] for f in LABEL_FIELDS])
+    styles["covered"] = _covered_style(labeler, ["fid"] + [f[0] for f in COVERED_FIELDS])
 
     # default styles inside the GeoPackage, in the table QGIS itself uses: a layer dragged into any project
     # then arrives with its colors and its class dropdown
@@ -523,6 +550,8 @@ features on top of it.</li>
 # ----------------------------------------------------------------------------------------------------------
 # the package
 # ----------------------------------------------------------------------------------------------------------
+TITLES = {"labels": "labels (draw here)", "covered": "covered (outline what you looked over)", "my_regions": "my regions",
+          "shared_with_neighbors": "shared with a neighbor", "not_labeled": "not labeled", "calibration_area": "calibration area"}
 def build_packages(blocks, reg, out_dir, work_dir, flight, classes, palette, views=("rgb", "pan"), margin_m=5.0,
                    full_access=(), class_notes=None, contact="", overwrite=False):
     """Build one package per labeler under out_dir. Returns a record for the manifest.
@@ -615,12 +644,11 @@ def build_packages(blocks, reg, out_dir, work_dir, flight, classes, palette, vie
 
         # project
         if styles is not None:
-            titles = {"labels": "labels (draw here)", "my_regions": "my regions", "shared_with_neighbors": "shared with a neighbor",
-                      "not_labeled": "not labeled", "calibration_area": "calibration area"}
+            titles = dict(TITLES)
             vec = [dict(id=f"vector_{k}_{sl}", title=titles[k], provider="ogr", source=f"./labels_{sl}.gpkg|layername={k}",
                         visible=True, xml=_vector_layer(f"vector_{k}_{sl}", titles[k], f"./labels_{sl}.gpkg|layername={k}",
-                                                        styles[k], read_only=(k != "labels")))
-                   for k in ("labels", "calibration_area", "my_regions", "shared_with_neighbors", "not_labeled") if k in styles]
+                                                        styles[k], read_only=(k not in ("labels", "covered"))))
+                   for k in ("labels", "covered", "calibration_area", "my_regions", "shared_with_neighbors", "not_labeled") if k in styles]
             by_view = sorted(layers_img, key=lambda l: list(views).index(l["view"]))
             x0, y0, x1, y1 = area.bounds
             pad = 0.03 * max(x1 - x0, y1 - y0)
@@ -635,17 +663,141 @@ def build_packages(blocks, reg, out_dir, work_dir, flight, classes, palette, vie
                             return_as=f"{out_dir}/returned/labels_{sl}.gpkg", pieces=list(map(str, pieces.piece)),
                             imagery_ha=round(ha, 2), imagery_mb=round(mb), whole_flight=whole)
         print(f"{name}: {len(layers_img)} imagery files, {mb:.0f} MB, {ha:.2f} ha -> {folder}")
-    return dict(package_dir=out_dir, regions_file=rec_file, returned_dir=f"{out_dir}/returned", views=list(views),
+    return dict(package_dir=out_dir, regions_file=rec_file, returned_dir=f"{out_dir}/returned",
+                label_dir=os.path.dirname(out_dir.rstrip("/")), views=list(views), assign="regions",
                 classes=dict(classes), labelers=record, overlap_bands=int(len(overlaps)),
                 built=datetime.datetime.now().isoformat(timespec="seconds"))
 
+
+
+def write_shared_guide(path, flight, classes, palette, names, views, class_notes=None, contact=""):
+    """The one-page guide for the package everyone shares."""
+    class_notes = class_notes or {}
+    order = sorted(classes, key=classes.get)
+    rows = "".join(f'<tr><td><span class="sw" style="background:rgb({palette[n]})"></span></td><td><b>{_x(n)}</b></td>'
+                   f"<td>{_x(class_notes.get(n, ''))}</td></tr>" for n in classes)
+    mine = ("<li>If a project file carries your name, open that one: " + ", ".join(f"<code>{slug(n)}_labeling.qgs</code>" for n in names)
+            + ". Otherwise open <code>labeling.qgs</code>.</li>") if names else "<li>Open <code>labeling.qgs</code>.</li>"
+    doc = f"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>How to label</title>
+<style>body{{font:16px/1.5 system-ui,sans-serif;max-width:46em;margin:2em auto;padding:0 1em;color:#222}}
+h1{{font-size:1.5em}}h2{{font-size:1.15em;margin-top:1.6em}}code{{background:#eee;padding:.1em .3em;border-radius:3px}}
+td{{padding:.25em .6em;vertical-align:top}}.sw{{display:inline-block;width:1.4em;height:1.1em;border:1px solid #444}}</style></head><body>
+<h1>Labeling crab damage</h1>
+<p>Flight {_x(flight)}. Made {datetime.date.today().isoformat()}.</p>
+<h2>Set up</h2>
+<ol><li>Copy this whole folder to your own computer. Do not work on it inside a shared or synced drive.</li>
+<li>Install QGIS 3.28 or newer if you do not have it (qgis.org, free).</li>
+{mine}
+<li>The imagery and your label layer load by themselves. The imagery views are {_x(", ".join(VIEW_TITLES[v] for v in views))};
+tick or untick them in the Layers panel to switch.</li></ol>
+<h2>What to label</h2>
+<p>Label damage and banks <b>wherever you see them</b>. You do not need to cover the whole marsh, and you do not
+need to label undamaged ground. A few well-drawn examples of each kind are worth more than many rough ones.</p>
+<h2>Drawing a label</h2>
+<ol><li>Click <b>labels</b> in the Layers panel, then the pencil button (Toggle Editing).</li>
+<li>Click Add Polygon Feature. Left-click around the feature, right-click to finish.</li>
+<li>Pick the class from the dropdown and press OK. The polygon takes the class color.</li>
+<li>Save often with Save Layer Edits (the pencil with a disk).</li></ol>
+<p><b>If none of the classes fits,</b> leave the class empty and type your own name for it in <b>subtype</b>.
+QGIS will warn that the class is empty; that is fine. You can also use subtype to split a class more finely,
+and <b>note</b> for anything you are unsure about.</p>
+<p>Polygons may overlap. Where two overlap, the class later in this list wins: {_x(", ".join(order))}.</p>
+<h2>Classes</h2>
+<table>{rows}</table>
+<h2>For team members adding negatives</h2>
+<p>The layer <b>covered</b> is for marking ground that has been looked over completely. Draw one rough outline
+around such an area. Everything inside it that nobody labeled then counts as <b>other</b>. An outline never
+overrides a label, so it is safe to draw one around an expert's work.</p>
+<h2>Sending your work back</h2>
+<p>Save your edits, close QGIS, and send back one file: your <code>labels_....gpkg</code>. If it is called
+<code>labels_{ANYONE}.gpkg</code>, please put your name in place of {ANYONE} first. The imagery does not need to
+come back.{(" " + _x(contact)) if contact else ""}</p>
+</body></html>
+"""
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(doc)
+
+
+def build_shared_package(blocks, out_dir, work_dir, flight, classes, palette, names=(), only_blocks=None,
+                         views=("rgb", "pan"), class_notes=None, contact="", overwrite=False):
+    """Build one package that everyone uses: the whole flight, imagery stored once.
+
+    The folder out_dir/everyone holds the imagery, a label file and project anyone can use
+    (labels_YOURNAME.gpkg, labeling.qgs), and a label file and project for each person in names. Nobody is
+    assigned an area. only_blocks, {name: [block ids]}, limits what a named person's project shows.
+    Existing imagery is kept unless overwrite=True; a label file that holds polygons is never replaced.
+    Returns a record for the manifest.
+    """
+    only_blocks = only_blocks or {}
+    folder = f"{out_dir}/everyone"
+    os.makedirs(f"{folder}/imagery", exist_ok=True)
+    os.makedirs(f"{out_dir}/returned", exist_ok=True)
+    with rasterio.open(blocks[0]["labeling_rgb"]) as s:
+        crs = s.crs
+    boxes = block_boxes(blocks)
+    src_views = block_views(blocks, work_dir, views=views)
+    mb = 0.0
+    for bid in boxes:
+        for view in views:
+            dst = f"{folder}/imagery/block{bid}_{view}.tif"
+            if overwrite or not os.path.exists(dst):
+                shutil.copy(src_views[bid][view], dst)
+            mb += os.path.getsize(dst) / 1e6
+    print(f"imagery: {len(boxes) * len(views)} files, {mb:.0f} MB -> {folder}/imagery")
+
+    def one(name):
+        """Label file and project for one person (name=None: the pair anyone can use)."""
+        sl = ANYONE if name is None else slug(name)
+        mine = [b for b in boxes if name is None or str(b) in map(str, only_blocks.get(name, boxes))]
+        unknown = [] if name is None else [b for b in map(str, only_blocks.get(name, [])) if b not in boxes]
+        if unknown or not mine:
+            raise ValueError(f"{name}: only_blocks names block(s) {unknown or only_blocks.get(name)}; the flight has {list(boxes)}")
+        area = gpd.GeoDataFrame([dict(piece=f"block {b}", geometry=boxes[b]) for b in mine], crs=crs)
+        gpkg = f"{folder}/labels_{sl}.gpkg"
+        project = f"{folder}/labeling.qgs" if name is None else f"{folder}/{sl}_labeling.qgs"
+        held = 0
+        if os.path.exists(gpkg):
+            try:
+                held = len(gpd.read_file(gpkg, layer="labels")) + len(gpd.read_file(gpkg, layer="covered"))
+            except Exception:
+                held = 0
+        if held:
+            print(f"{name or 'anyone'}: label file already holds {held} polygons; left untouched")
+        else:
+            styles = make_label_gpkg(gpkg, name, crs, area, None, None, None, classes, palette)
+            titles = dict(TITLES, my_regions="flight area")
+            layers = [dict(id=f"vector_{k}_{sl}", title=titles[k], provider="ogr", source=f"./labels_{sl}.gpkg|layername={k}",
+                           visible=True, xml=_vector_layer(f"vector_{k}_{sl}", titles[k], f"./labels_{sl}.gpkg|layername={k}",
+                                                           styles[k], read_only=(k not in ("labels", "covered"))))
+                      for k in ("labels", "covered", "my_regions")]
+            for view in views:
+                for b in mine:
+                    lid, title, src = f"imagery_block{b}_{view}_{sl}", f"block {b} {VIEW_TITLES[view]}", f"./imagery/block{b}_{view}.tif"
+                    layers.append(dict(id=lid, title=title, provider="gdal", source=src, visible=(view == views[0]),
+                                       xml=_raster_layer(lid, title, src, 1 if view == "pan" else 3)))
+            x0, y0, x1, y1 = unary_union([boxes[b] for b in mine]).bounds
+            pad = 0.03 * max(x1 - x0, y1 - y0)
+            write_project(project, f"Crab labeling ({flight})" + (f": {name}" if name else ""), crs, layers,
+                          (x0 - pad, y0 - pad, x1 + pad, y1 + pad))
+        return dict(folder=folder, project=project, label_file=gpkg, return_as=f"{out_dir}/returned/labels_{sl}.gpkg",
+                    pieces=[f"block {b}" for b in mine], imagery_ha=round(sum(boxes[b].area for b in mine) / 1e4, 2),
+                    imagery_mb=round(mb), whole_flight=True)
+
+    anyone = one(None)
+    people = {n: one(n) for n in names}
+    write_shared_guide(f"{folder}/HOW_TO_LABEL.html", flight, classes, palette, list(names), views, class_notes, contact)
+    print(f"label files and projects: one for anyone" + (f", and one each for {', '.join(names)}" if names else ""))
+    return dict(package_dir=out_dir, shared_folder=folder, regions_file=None, returned_dir=f"{out_dir}/returned",
+                label_dir=os.path.dirname(out_dir.rstrip("/")), views=list(views), classes=dict(classes), assign="everyone",
+                labelers=people, anyone=anyone, overlap_bands=0, built=datetime.datetime.now().isoformat(timespec="seconds"))
 
 def check_packages(record):
     """Open what was built and confirm each package is complete. Returns a table; raises on a broken package."""
     import pandas as pd
     import pyogrio
     rows, problems = [], []
-    for name, r in record["labelers"].items():
+    everyone = list(record["labelers"].items()) + ([("(anyone)", record["anyone"])] if record.get("anyone") else [])
+    for name, r in everyone:
         folder = r["folder"]
         with open(r["project"], encoding="utf-8") as f:
             doc = f.read()
@@ -656,13 +808,13 @@ def check_packages(record):
         fields = list(info["fields"])
         if missing:
             problems.append(f"{name}: project points at missing files {missing}")
-        if "labels" not in layers or "my_regions" not in layers or "Class" not in fields:
+        if "labels" not in layers or "covered" not in layers or "my_regions" not in layers or "Class" not in fields:
             problems.append(f"{name}: label file is incomplete (layers {layers}, fields {fields})")
         if not os.path.exists(f"{folder}/HOW_TO_LABEL.html"):
             problems.append(f"{name}: guide is missing")
         rows.append(dict(labeler=name, folder=os.path.basename(folder), imagery_files=sum(".tif" in s_ for s_ in sources),
                          size_mb=r["imagery_mb"], hectares=r["imagery_ha"], polygons_so_far=info["features"],
-                         extra_layers=", ".join(l for l in layers if l not in ("labels", "my_regions", "layer_styles"))))
+                         extra_layers=", ".join(l for l in layers if l not in ("labels", "covered", "my_regions", "layer_styles"))))
     if problems:
         raise RuntimeError("packages are not complete:\n  " + "\n  ".join(problems))
     return pd.DataFrame(rows)
